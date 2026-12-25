@@ -1,0 +1,4 @@
+[toolchain]
+channel = "stable"
+# just lint と just fmt が使う。channel だけでは入らない環境があるので明示する
+components = ["clippy", "rustfmt"]

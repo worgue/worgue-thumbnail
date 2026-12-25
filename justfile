@@ -12,6 +12,42 @@ semgrep_version := "1.190.0"
 default:
     @just --list
 
+# --- 開発環境 ---
+
+# 開発環境の用意 (作り直した後もこれ 1 回で揃う)。2 回目からは、足りないものだけを入れる
+install: install-tools
+    pre-commit install && pre-commit install-hooks
+    cargo fetch --locked
+
+# home に入る CLI。未導入か、版が違うときだけ入れる
+install-tools:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    command -v pre-commit >/dev/null || uv tool install pre-commit
+    # 版は CI (test.yml) に揃える
+    gitleaks_ver="$(sed -n 's/^ *GITLEAKS_VERSION: "\([0-9.]*\)".*/\1/p' .github/workflows/test.yml | sed -n '1p')"
+    [ -n "$gitleaks_ver" ] || { echo "test.yml から gitleaks の版を読めません" >&2; exit 1; }
+    if [ "$(gitleaks version 2>/dev/null)" != "$gitleaks_ver" ]; then
+        just install-gitleaks "$gitleaks_ver"
+    fi
+
+# gitleaks を ~/.local/bin に入れる (install-tools が版を渡して呼ぶ)。Release の checksums.txt と照合する
+install-gitleaks version:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    case "$(uname -m)" in aarch64|arm64) a=arm64;; x86_64) a=x64;; *) echo "対応していない CPU です: $(uname -m)" >&2; exit 1;; esac
+    case "$(uname -s)" in Linux) o=linux;; Darwin) o=darwin;; *) echo "対応していない OS です: $(uname -s)" >&2; exit 1;; esac
+    tmp="$(mktemp -d)"
+    trap 'rm -rf "$tmp"' EXIT
+    base="https://github.com/gitleaks/gitleaks/releases/download/v{{version}}"
+    tgz="gitleaks_{{version}}_${o}_${a}.tar.gz"
+    curl -sSfL -o "$tmp/$tgz" "$base/$tgz"
+    curl -sSfL -o "$tmp/checksums.txt" "$base/gitleaks_{{version}}_checksums.txt"
+    (cd "$tmp" && grep -F "  $tgz" checksums.txt | shasum -a 256 -c -)
+    tar -xzf "$tmp/$tgz" -C "$tmp" gitleaks
+    mkdir -p ~/.local/bin
+    install -m 755 "$tmp/gitleaks" ~/.local/bin/gitleaks
+
 # --- ビルド・検査 ---
 
 # ビルド (全部の feature)

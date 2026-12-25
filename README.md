@@ -69,9 +69,10 @@ let response = worgue_thumbnail::http::response(thumbnail, &headers, "private, m
 [just](https://github.com/casey/just) のレシピで回す (一覧は `just`)。
 
 ```bash
-just fmt    # 整形
-just lint   # clippy (warning もエラー扱い)
-just test   # テスト (全部の feature)
+just install  # 開発用のツールと hook を入れる (最初に 1 回)
+just fmt      # 整形
+just lint     # clippy (warning もエラー扱い)
+just test     # テスト (全部の feature)
 ```
 
 テストは S3 につながない (`MemoryStore` を使う)。変更の履歴は [CHANGELOG.md](CHANGELOG.md)。
