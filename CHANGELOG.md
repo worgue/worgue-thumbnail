@@ -9,6 +9,7 @@
 ### Changed
 
 - 開発環境: `just install` と `rust-toolchain.toml` を追加 (crate の動作は変わらない)
+- CI: Dependabot の PR の自動 merge に使う GitHub App の ID を設定 (crate の動作は変わらない)
 
 ## [0.1.0](https://github.com/worgue/worgue-thumbnail/releases/tag/0.1.0) - 2026-12-25
 
