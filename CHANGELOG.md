@@ -6,6 +6,11 @@
 
 ## [Unreleased]
 
+### Changed
+
+- 開発環境: 実際の S3 で `S3Store` を確かめるテスト (`tests/s3.rs`) を追加。通常のテストと CI では
+  動かない (crate の動作は変わらない)
+
 ## [0.1.1](https://github.com/worgue/worgue-thumbnail/releases/tag/0.1.1) - 2026-12-25
 
 ### Added

@@ -156,7 +156,9 @@ just lint     # clippy (warning もエラー扱い)
 just test     # テスト (全部の feature)
 ```
 
-テストは S3 につながない (`MemoryStore` を使う)。変更の履歴は [CHANGELOG.md](CHANGELOG.md)。
+テストは S3 につながない (`MemoryStore` を使う)。実際の S3 で `S3Store` を確かめるときは、空の bucket を
+作り、AWS の認証情報と region を環境変数に入れて `S3_CHECK_BUCKET=<bucket> just test --test s3 -- --ignored`
+を回す。変更の履歴は [CHANGELOG.md](CHANGELOG.md)。
 
 ## ライセンス
 
