@@ -207,6 +207,32 @@ fn 展開後の大きさの上限_png() {
     check_max_alloc(image, ImageFormat::Png, 40 * 30 * 3 * 2);
 }
 
+/// 画素が途中で切れた画像で、展開してから断っていないことを見る (判定は形式によらず 1 か所)。
+#[cfg(feature = "png")]
+#[test]
+fn 上限を超える画像は展開する前に断る() {
+    let mut source = Cursor::new(Vec::new());
+    DynamicImage::new_rgb8(40, 30)
+        .write_to(&mut source, ImageFormat::Png)
+        .unwrap();
+    let source = source.into_inner();
+    let pixels = source.windows(4).position(|w| w == b"IDAT").unwrap() + 4;
+    let render_with = |max_alloc| {
+        let limits = Limits {
+            max_alloc,
+            ..Limits::default()
+        };
+        render(&source[..pixels], &Spec::inside(20, 20), None, &limits)
+    };
+    let bytes = 40 * 30 * 3;
+
+    let limited = |r| matches!(r, Err(Error::Image(ImageError::Limits(_))));
+    assert!(limited(render_with(bytes - 1)), "展開する前に断る");
+    let broken = render_with(bytes);
+    assert!(broken.is_err(), "上限以内なら、展開して壊れていると分かる");
+    assert!(!limited(broken));
+}
+
 #[cfg(feature = "webp")]
 #[test]
 fn 展開後の大きさの上限_webp() {
