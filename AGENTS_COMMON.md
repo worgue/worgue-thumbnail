@@ -24,7 +24,16 @@ agent 非依存の指示はすべてここに書きます (Claude / Codex 固有
   `cargo fmt` / `cargo tree` などビルドを伴わないものは素でよい
 - 編集後は `just fmt` / `just lint` / `just test` を通す。CI (`.github/workflows/test.yml`) も
   同じレシピを使う。重い検査は commit 時の hook に入れない
-- 外部 I/O は `Store` trait で切り、テストは `MemoryStore` で回す。AWS の環境は持たない
+- 外部 I/O は `Store` trait で切り、テストは `MemoryStore` で回す
+- AWS は dev のアカウントだけを持ち、普段のテストでは使わない。確認のために一時的に作る
+  リソースは、名前を `worgue-thumbnail-check-<用途>` で始め、終わったら消す (消すのはこの一時的な
+  ものだけ)
+- 依存の crate のコンパイル結果は、CI (`.github/workflows/build-cache.yml`) が作り、開発用の VM の
+  ビルドが読む
+  - justfile に cargo の新しい形を足したら、`scripts/build-cache-commands.txt` にも足す
+  - 依存か `rust-toolchain.toml` の版を変えて `dev` へ push した後は、`build-cache` の run の完了を
+    待ってから VM でビルドする
+  - `build-cache.yml` と `scripts/build-cache-build.sh` は配布元の写しなので、このリポジトリで編集しない
 - 変更を入れたら `CHANGELOG.md` の `[Unreleased]` に書く。加工の結果が変わる変更では
   `src/spec.rs` の `RENDER_VERSION` を上げる
 

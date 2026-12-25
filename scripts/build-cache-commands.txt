@@ -1,0 +1,7 @@
+# build-cache.yml がキャッシュを作るコマンド。1 行に 1 つ、--locked を付ける。
+# just のレシピと同じ形をすべて書く。レシピに cargo の新しい形を足したら、ここにも足す
+# (書いていない形は、VM でキャッシュに当たらない)。
+cargo build --all-features --locked
+cargo build --all-targets --all-features --locked
+cargo clippy --all-targets --all-features --locked
+cargo test --all-features --no-run --locked
