@@ -1,6 +1,6 @@
 [package]
 name = "worgue-thumbnail"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2021"
 description = "S3 などに置いた画像から、名前付きの段 (preset) のサムネイルを作って保存・配信する (sorl-thumbnail の axum 版)"
 license = "MIT"

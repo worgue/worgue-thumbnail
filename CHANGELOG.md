@@ -6,6 +6,8 @@
 
 ## [Unreleased]
 
+## [0.1.1](https://github.com/worgue/worgue-thumbnail/releases/tag/0.1.1) - 2026-12-25
+
 ### Added
 
 - feature `pdf`: PDF の 1 ページ目からサムネイルを作る (`render_pdf`、`Thumbnailer` は中身で見分ける)。

@@ -12,7 +12,7 @@ S3 などに置いた画像から、サムネイルを作って保存・配信�
 ## 使い方
 
 ```toml
-worgue-thumbnail = { git = "https://github.com/worgue/worgue-thumbnail.git", tag = "0.1.0", features = ["s3", "axum"] }
+worgue-thumbnail = { git = "https://github.com/worgue/worgue-thumbnail.git", tag = "0.1.1", features = ["s3", "axum"] }
 ```
 
 ```rust
