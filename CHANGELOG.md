@@ -15,6 +15,8 @@
   Rust 1.92 以上が要る
 - 元画像を全部読む前に大きさで断る `Thumbnailer::max_source_bytes` と、そのための
   `Store::get_limited` (既定の実装はエラーを返す。上限を設定したときだけ呼ばれる)
+- 文書: PDF のサムネイルの作成を別の Lambda に分け、失敗したら呼び出し元が代わりの画像を返す構成と
+  コード例 (`docs/pdf-lambda.md`)。crate の動作は変わらない
 
 ### Changed
 
