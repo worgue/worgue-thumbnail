@@ -1,0 +1,38 @@
+[package]
+name = "worgue-thumbnail"
+version = "0.1.0"
+edition = "2021"
+description = "S3 などに置いた画像から、名前付きの段 (preset) のサムネイルを作って保存・配信する (sorl-thumbnail の axum 版)"
+license = "MIT"
+repository = "https://github.com/worgue/worgue-thumbnail"
+readme = "README.md"
+publish = false
+
+[features]
+default = []
+# 保存先の S3 実装 (`S3Store`)
+s3 = ["dep:aws-sdk-s3"]
+# axum の応答 (ETag / 304 / Cache-Control)
+axum = ["dep:axum"]
+# 入力の形式 (JPEG は常に読める。出力は JPEG だけ)
+png = ["image/png"]
+webp = ["image/webp"]
+
+[dependencies]
+image = { version = "0.25.10", default-features = false, features = ["jpeg"] }
+sha2 = "0.11"
+thiserror = "2"
+tokio = { version = "1", features = ["rt"] }
+aws-sdk-s3 = { version = "1", optional = true, default-features = false, features = ["sigv4a", "http-1x", "rt-tokio", "default-https-client"] }
+axum = { version = "0.8", default-features = false, optional = true }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["rt", "macros"] }
+
+# 開発用の VM でのビルド用 (target/ の肥大とリンク時のメモリの増加を抑える)。
+# profile は workspace root でしか効かないため、使う側のビルドには影響しない
+[profile.dev]
+debug = "line-tables-only" # 自コードは行番号を保持 (backtrace は機能する)
+
+[profile.dev.package."*"]
+debug = false # 依存の crate は debuginfo 不要

@@ -1,0 +1,2 @@
+# 作業コピーを除外する行そのもの (.gitignore の 5 行目) の誤検知
+.gitignore:org-vocab:5

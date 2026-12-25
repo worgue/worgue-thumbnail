@@ -1,0 +1,19 @@
+# Changelog
+
+変更を入れたら `[Unreleased]` に書き、破壊的変更は **破壊的** と明記する
+(SemVer。1.0 未満は minor が破壊的変更の扱い)。リリース時に `[Unreleased]` の中身を版の節へ移す。
+`release.yml` がその節を GitHub Release の本文にする。
+
+## [Unreleased]
+
+## [0.1.0](https://github.com/worgue/worgue-thumbnail/releases/tag/0.1.0) - 2026-12-25
+
+### Added
+
+- 名前付きの段 (preset) でサムネイルを作って保存する `Thumbnailer`
+  (`get_or_create` / `get_or_create_region` / `warm` / `purge` / `cleanup`)
+- 画像の加工 `render` (枠に収める・中央の切り抜き・範囲の切り抜き・EXIF の回転の補正。出力は JPEG)
+- 保存先の trait `Store` と、メモリ上の実装 `MemoryStore`
+- feature `s3`: S3 の実装 `S3Store`
+- feature `axum`: ETag / 304 / Cache-Control つきの応答 `http::response`
+- feature `png` / `webp`: 入力の形式の追加

@@ -1,0 +1,54 @@
+name: release
+# tag の push (例: 0.2.0) で、CHANGELOG.md のその版の節を本文にした GitHub Release を作る。
+# lib だけなので binary はビルドしない。使う側は tag を pin する。
+on:
+  push:
+    tags:
+      - "[0-9]+.[0-9]+.[0-9]+"
+permissions: {}
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+      - name: Check tag matches Cargo.toml version
+        run: |
+          version=$(sed -n 's/^version = "\([^"]*\)"/\1/p' Cargo.toml | head -1)
+          if [ "$version" != "$GITHUB_REF_NAME" ]; then
+            echo "Cargo.toml の version $version が tag $GITHUB_REF_NAME と一致しません" >&2
+            exit 1
+          fi
+          echo "ok: $GITHUB_REF_NAME"
+
+  release:
+    needs: check
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write # Release の作成
+    steps:
+      - uses: actions/checkout@v7
+      - name: CHANGELOG から Release 本文を切り出す
+        run: |
+          set -eu
+          awk -v tag="$GITHUB_REF_NAME" '
+            $0 ~ "^## \\[" tag "\\]" { on = 1; next }
+            on && /^## / { exit }
+            on { print }
+          ' CHANGELOG.md | sed -e :a -e '/^\n*$/{$d;N;ba' -e '}' > notes.md
+          if [ ! -s notes.md ]; then
+            echo "CHANGELOG.md に '## [$GITHUB_REF_NAME]' の節がありません" >&2
+            exit 1
+          fi
+          cat notes.md
+      - name: GitHub Release を作成 (既存なら本文を更新)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            gh release edit "$GITHUB_REF_NAME" --title "$GITHUB_REF_NAME" --notes-file notes.md
+          else
+            gh release create "$GITHUB_REF_NAME" --title "$GITHUB_REF_NAME" --notes-file notes.md
+          fi

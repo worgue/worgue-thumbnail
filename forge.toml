@@ -1,0 +1,27 @@
+project_name = "worgue-thumbnail"
+kits = ["core", "rust", "just", "llmcore", "claude"]
+
+# 開発環境に入れる uv tool の CLI
+uv_tools = ["pre-commit"]
+
+# コンテナのベースイメージ。版をここで固定する
+image = "ubuntu/24.04"
+
+[[mounts]]
+type = "overlay"
+path = "target"
+managed = "rust"
+
+[[mounts]]
+type = "inject"
+source = ".forge/vm/.claude/settings.local.json"
+target = ".claude/settings.local.json"
+is_file = true
+managed = "claude"
+[[mounts]]
+type = "overlay"
+path = ".forge/workspace"
+managed = "forge"
+
+[git]
+github_token_type = "hostd"

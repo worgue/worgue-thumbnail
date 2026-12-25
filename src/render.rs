@@ -1,0 +1,126 @@
+use std::io::Cursor;
+
+use image::codecs::jpeg::JpegEncoder;
+use image::imageops::FilterType;
+use image::{DynamicImage, ImageDecoder, ImageReader, Rgb, RgbImage};
+
+use crate::{Error, Fit, Region, Spec};
+
+/// 読み込む画像の上限 (メモリを使い切らないため)。
+#[derive(Debug, Clone, Copy)]
+pub struct Limits {
+    /// 幅・高さの上限 (px)
+    pub max_dimension: u32,
+    /// デコードに使うメモリの上限 (バイト)
+    pub max_alloc: u64,
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Self {
+            max_dimension: 12_000,
+            max_alloc: 512 * 1024 * 1024,
+        }
+    }
+}
+
+/// 元画像のバイト列からサムネイル (JPEG) を作る。
+///
+/// EXIF の回転を補正してから、`region` があれば切り抜き、`spec` の枠に合わせて縮小する。
+/// 元の画像より大きくはしない。透過は白の上に重ねる。
+pub fn render(
+    source: &[u8],
+    spec: &Spec,
+    region: Option<&Region>,
+    limits: &Limits,
+) -> Result<Vec<u8>, Error> {
+    let mut reader = ImageReader::new(Cursor::new(source))
+        .with_guessed_format()
+        .map_err(image::ImageError::IoError)?;
+    let mut image_limits = image::Limits::default();
+    image_limits.max_image_width = Some(limits.max_dimension);
+    image_limits.max_image_height = Some(limits.max_dimension);
+    image_limits.max_alloc = Some(limits.max_alloc);
+    reader.limits(image_limits);
+
+    let mut decoder = reader.into_decoder()?;
+    let orientation = decoder.orientation()?;
+    let mut image = DynamicImage::from_decoder(decoder)?;
+    image.apply_orientation(orientation);
+
+    if let Some(region) = region {
+        image = crop_region(&image, region)?;
+    }
+    let image = fit(image, spec);
+
+    let mut out = Vec::new();
+    let encoder = JpegEncoder::new_with_quality(&mut out, spec.quality.clamp(1, 100));
+    flatten(image).write_with_encoder(encoder)?;
+    Ok(out)
+}
+
+fn crop_region(image: &DynamicImage, region: &Region) -> Result<DynamicImage, Error> {
+    let (w, h) = (f64::from(image.width()), f64::from(image.height()));
+    let valid = [region.left, region.top, region.width, region.height]
+        .iter()
+        .all(|v| v.is_finite());
+    if !valid || region.width <= 0.0 || region.height <= 0.0 {
+        return Err(Error::InvalidRegion);
+    }
+    // 枠が画像からはみ出した分は切り詰める (画像の端に掛かる枠をそのまま渡せるようにする)
+    let left = (region.left.max(0.0) * w).floor();
+    let top = (region.top.max(0.0) * h).floor();
+    let right = ((region.left + region.width).min(1.0) * w).ceil();
+    let bottom = ((region.top + region.height).min(1.0) * h).ceil();
+    if right <= left || bottom <= top {
+        return Err(Error::InvalidRegion);
+    }
+    Ok(image.crop_imm(
+        left as u32,
+        top as u32,
+        (right - left) as u32,
+        (bottom - top) as u32,
+    ))
+}
+
+fn fit(image: DynamicImage, spec: &Spec) -> DynamicImage {
+    let (width, height) = (spec.width.max(1), spec.height.max(1));
+    match spec.fit {
+        Fit::Inside => {
+            if image.width() <= width && image.height() <= height {
+                image
+            } else {
+                image.resize(width, height, FilterType::Lanczos3)
+            }
+        }
+        Fit::Cover => {
+            if image.width() >= width && image.height() >= height {
+                image.resize_to_fill(width, height, FilterType::Lanczos3)
+            } else {
+                // 元のほうが小さい: 拡大せず、枠の縦横比で中央を切り抜くだけにする
+                let scale = f64::min(
+                    f64::from(image.width()) / f64::from(width),
+                    f64::from(image.height()) / f64::from(height),
+                );
+                let w = ((f64::from(width) * scale).floor() as u32).clamp(1, image.width());
+                let h = ((f64::from(height) * scale).floor() as u32).clamp(1, image.height());
+                image.crop_imm((image.width() - w) / 2, (image.height() - h) / 2, w, h)
+            }
+        }
+    }
+}
+
+/// JPEG は透過を持てないので、白の上に重ねて RGB にする。
+fn flatten(image: DynamicImage) -> DynamicImage {
+    if !image.color().has_alpha() {
+        return DynamicImage::ImageRgb8(image.into_rgb8());
+    }
+    let rgba = image.into_rgba8();
+    let mut rgb = RgbImage::new(rgba.width(), rgba.height());
+    for (to, from) in rgb.pixels_mut().zip(rgba.pixels()) {
+        let alpha = u32::from(from[3]);
+        let blend = |c: u8| ((u32::from(c) * alpha + 255 * (255 - alpha)) / 255) as u8;
+        *to = Rgb([blend(from[0]), blend(from[1]), blend(from[2])]);
+    }
+    DynamicImage::ImageRgb8(rgb)
+}
