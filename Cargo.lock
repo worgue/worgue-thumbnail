@@ -2642,7 +2642,9 @@ version = "0.1.0"
 dependencies = [
  "aws-sdk-s3",
  "axum",
+ "bytes",
  "hayro",
+ "http-body",
  "image",
  "sha2",
  "thiserror",

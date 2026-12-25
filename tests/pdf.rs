@@ -6,8 +6,18 @@ use worgue_thumbnail::{
     render_pdf, Error, Limits, MemoryStore, PdfFonts, Region, Spec, Thumbnailer,
 };
 
-const ZERO_PAGES: &[u8] = b"%PDF-1.4\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n\
-    2 0 obj<</Type/Pages/Kids[]/Count 0>>endobj\ntrailer<</Root 1 0 R/Size 3>>\n%%EOF";
+/// 手で書いた PDF。3 番が 200x200 のページ (`page` はその中身)、4 番からが `objects`。
+fn raw(kids: &str, page: &str, objects: &[&str]) -> Vec<u8> {
+    let mut out = format!(
+        "%PDF-1.4\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n\
+         2 0 obj<</Type/Pages/Kids[{kids}]/Count 2>>endobj\n\
+         3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 200 200]{page}>>endobj\n"
+    );
+    for (i, object) in objects.iter().enumerate() {
+        out += &format!("{} 0 obj{object}endobj\n", i + 4);
+    }
+    (out + "trailer<</Root 1 0 R/Size 9>>\n%%EOF").into_bytes()
+}
 
 fn path(name: &str) -> String {
     format!("{}/tests/fixtures/pdf/{name}", env!("CARGO_MANIFEST_DIR"))
@@ -149,14 +159,14 @@ fn 代わりのフォントが使えなければエラーにする() {
     let cases = [
         (PdfFonts::default(), "PdfFonts"),
         (PdfFonts::default().sans(path("none.ttf"), 0), "読めません"),
-        // フォントではないファイル・無い番号
+        // フォントではないファイル・無い番号・途中で切れたもの
         (
             PdfFonts::default().sans(path("make.py"), 0),
-            "使えるフォントではありません",
+            "使えないフォント",
         ),
         (
             PdfFonts::default().sans(path("sans.ttf"), 1),
-            "使えるフォントではありません",
+            "使えないフォント",
         ),
     ];
     for (fonts, expected) in cases {
@@ -197,7 +207,13 @@ fn 作れない_pdf_は理由の分かるエラーにする() {
         ("aes256", pdf("password_aes256"), "パスワード"),
         ("印だけ", b"%PDF-".to_vec(), "壊れています"),
         ("途中まで", whole[..page].to_vec(), "壊れています"),
-        ("0 ページ", ZERO_PAGES.to_vec(), "ページがありません"),
+        ("0 ページ", raw("", "", &[]), "ページがありません"),
+        // 読めるのは 2 ページ目だけ
+        (
+            "1 ページ目",
+            raw("9 0 R 3 0 R", "", &[]),
+            "1 ページ目を読めません",
+        ),
         ("画像", pdf("broken_image"), "画像を展開できません"),
         ("中身", pdf("broken_contents"), "中身を読めません"),
     ] {
@@ -236,6 +252,51 @@ fn 大きすぎる画像は描く前に断る() {
         ("photos", Spec::inside(70_000, 70_000)),
     ] {
         let result = try_render(pdf(name), spec, &fonts());
+        assert!(
+            matches!(result, Err(Error::Image(ImageError::Limits(_)))),
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn 分かれた本文は全部を読めるときだけ描く() {
+    let good = "<</Length 27>>stream\n1 0 0 rg 0 0 200 200 re f  \nendstream";
+    let bad = "<</Length 3/Filter/DCTDecode>>stream\nxxx\nendstream";
+    let draw = |contents, objects: &[&str]| {
+        let source = raw("3 0 R", contents, objects);
+        try_render(source, Spec::inside(50, 50), &fonts())
+    };
+    let image = draw("/Contents[4 0 R 5 0 R]", &[good, good]).unwrap();
+    assert_eq!(color(&image, 25, 25), "赤");
+    // 一部を展開できない・参照先が無い
+    for contents in [
+        "/Contents[4 0 R 5 0 R]",
+        "/Contents[4 0 R 8 0 R]",
+        "/Contents 8 0 R",
+    ] {
+        let reason = reason(draw(contents, &[good, bad]));
+        assert!(reason.contains("中身を読めません"), "{contents}: {reason}");
+    }
+}
+
+#[test]
+fn 画像の寸法の検査は略した名前とマスクも見る() {
+    let image = |keys: &str| {
+        format!(
+            "<</Type/XObject/Subtype/Image{keys}/BitsPerComponent 8/Length 1>>stream\nx\nendstream"
+        )
+    };
+    let small = "/Width 1/Height 1/ColorSpace/DeviceGray";
+    let big = image("/Width 60000/Height 60000/ColorSpace/DeviceGray");
+    for (name, first) in [
+        ("略した名前", image("/W 60000/H 60000/CS/G")),
+        ("Mask", image(&format!("{small}/Mask 5 0 R"))),
+        ("SMask", image(&format!("{small}/SMask 5 0 R"))),
+    ] {
+        let page = "/Resources<</XObject<</Im 4 0 R>>>>";
+        let source = raw("3 0 R", page, &[&first, &big]);
+        let result = try_render(source, Spec::inside(50, 50), &fonts());
         assert!(
             matches!(result, Err(Error::Image(ImageError::Limits(_)))),
             "{name}"

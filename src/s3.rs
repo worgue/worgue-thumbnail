@@ -147,6 +147,9 @@ impl Store for S3Store {
 
 #[cfg(test)]
 mod tests {
+    use std::pin::Pin;
+    use std::task::{Context, Poll};
+
     use super::*;
 
     async fn read(content_length: Option<i64>, max_bytes: u64) -> Limited {
@@ -163,7 +166,34 @@ mod tests {
             assert_eq!(read(length, 100).await, found, "{length:?}");
             assert_eq!(read(length, 99).await, Limited::TooLarge, "{length:?}");
         }
-        // 長さの情報だけで断る (本文は上限より小さい)
-        assert_eq!(read(Some(1000), 500).await, Limited::TooLarge);
+    }
+
+    /// 10 バイトずつ渡し、`left` 回を超えて読まれたら落ちる本文。
+    struct Chunks {
+        left: usize,
+    }
+
+    impl http_body::Body for Chunks {
+        type Data = bytes::Bytes;
+        type Error = StoreError;
+
+        fn poll_frame(
+            mut self: Pin<&mut Self>,
+            _: &mut Context<'_>,
+        ) -> Poll<Option<Result<http_body::Frame<bytes::Bytes>, StoreError>>> {
+            self.left = self.left.checked_sub(1).expect("上限を超えた後も読んだ");
+            let chunk = bytes::Bytes::from_static(&[7; 10]);
+            Poll::Ready(Some(Ok(http_body::Frame::data(chunk))))
+        }
+    }
+
+    #[tokio::test]
+    async fn 上限を超えたら本文の続きを読まない() {
+        // 25 バイトまでなので、3 つ目で分かる。長さの情報が大きければ 1 つも読まない
+        for (content_length, left) in [(None, 3), (Some(5), 3), (Some(1000), 0)] {
+            let body = ByteStream::from_body_1_x(Chunks { left });
+            let read = read_limited(body, content_length, 25).await.unwrap();
+            assert_eq!(read, Limited::TooLarge, "{content_length:?}");
+        }
     }
 }

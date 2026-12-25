@@ -6,7 +6,7 @@ use std::sync::{Arc, OnceLock};
 
 use hayro::hayro_interpret::font::{FontData, FontQuery};
 use hayro::hayro_interpret::{InterpreterSettings, InterpreterWarning, TransformExt};
-use hayro::hayro_syntax::object::{Array, Dict, Name, Object, Stream};
+use hayro::hayro_syntax::object::{Array, Dict, MaybeRef, Name, Object, Stream};
 use hayro::hayro_syntax::page::Page;
 use hayro::hayro_syntax::{DecryptionError, LoadPdfError, Pdf};
 use hayro::kurbo::Affine;
@@ -21,6 +21,9 @@ use crate::{Error, Fit, Limits, Region, Spec};
 
 /// 描く前の検査でたどる XObject の数の上限。
 const MAX_X_OBJECTS: usize = 10_000;
+
+/// 1 ページ目を確かめるときにたどる、ページの枝の深さの上限。
+const MAX_PAGE_TREE_DEPTH: usize = 100;
 
 /// フォントが埋め込まれていない日本語などの PDF に使う、代わりのフォント。
 ///
@@ -83,13 +86,6 @@ impl FontFile {
         let path = self.path.display();
         let bytes = std::fs::read(&self.path)
             .map_err(|e| format!("代わりのフォント {path} を読めません: {e}"))?;
-        // 使えないフォントを渡すと、文字の無い画像が成功として返るので、先に見る
-        if self.index >= font_count(&bytes) {
-            return Err(format!(
-                "代わりのフォント {path} の {} 番は、使えるフォントではありません",
-                self.index
-            ));
-        }
         let data = self.data.get_or_init(|| Arc::new(bytes));
         Ok((data.clone(), self.index))
     }
@@ -98,18 +94,6 @@ impl FontFile {
 impl fmt::Debug for FontFile {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{}#{}", self.path.display(), self.index)
-    }
-}
-
-/// ファイルに入っているフォントの数。フォントでなければ 0。
-fn font_count(bytes: &[u8]) -> u32 {
-    match bytes.get(..4) {
-        Some(b"ttcf") => bytes
-            .get(8..12)
-            .and_then(|n| n.try_into().ok())
-            .map_or(0, u32::from_be_bytes),
-        Some(b"\0\x01\0\0" | b"OTTO" | b"true") => 1,
-        _ => 0,
     }
 }
 
@@ -166,14 +150,64 @@ fn draw_first_page(
         .pages()
         .first()
         .ok_or_else(|| unreadable("ページがありません"))?;
+    if !is_first_page(&pdf, page) {
+        return Err(unreadable("1 ページ目を読めません"));
+    }
     check_images(page, limits)?;
-    if page.raw().contains_key("Contents") && page.page_stream().is_none() {
+    if !contents_readable(page) {
         return Err(unreadable("1 ページ目の中身を読めません"));
     }
 
     let placement = Placement::new(page.render_dimensions(), spec, region)?;
     let image = draw(page, &placement, fonts)?;
     encode(DynamicImage::ImageRgb8(image), spec)
+}
+
+/// 読めたページの先頭が、本当に 1 ページ目か。
+///
+/// hayro は読めないページを飛ばすので、そのままでは 2 ページ目を描くことがある。
+fn is_first_page(pdf: &Pdf, page: &Page<'_>) -> bool {
+    let xref = pdf.xref();
+    let tree = xref
+        .get::<Dict<'_>>(xref.root_id())
+        .and_then(|catalog| catalog.get::<Dict<'_>>("Pages"))
+        .filter(|pages| pages.contains_key("Kids"));
+    let Some(mut node) = tree else {
+        // ページの並びが失われている。1 ページだけなら迷わない
+        return pdf.pages().len() == 1;
+    };
+    for _ in 0..MAX_PAGE_TREE_DEPTH {
+        let Some(kids) = node.get::<Array<'_>>("Kids") else {
+            return node.obj_id() == page.raw().obj_id();
+        };
+        let first = match kids.raw_iter().next() {
+            Some(MaybeRef::Ref(id)) => xref.get::<Dict<'_>>(id.into()),
+            Some(MaybeRef::NotRef(object)) => object.into_dict(),
+            None => None,
+        };
+        let Some(first) = first else {
+            return false;
+        };
+        node = first;
+    }
+    false
+}
+
+/// ページの本文を全部読めるか。hayro は、読めない部分を飛ばして描く。
+fn contents_readable(page: &Page<'_>) -> bool {
+    if !page.raw().contains_key("Contents") {
+        return true;
+    }
+    match page.raw().get::<Object<'_>>("Contents") {
+        Some(Object::Stream(_)) => page.page_stream().is_some(),
+        Some(Object::Array(parts)) => {
+            let readable = parts
+                .filter_iter::<Stream<'_>>()
+                .filter(|part| part.decoded_data().is_ok());
+            readable.count() == parts.raw_iter().count()
+        }
+        _ => false,
+    }
 }
 
 /// 1 ページ目に登録された画像の寸法を、展開する前に確かめる。
@@ -196,8 +230,10 @@ fn check_images(page: &Page<'_>, limits: &Limits) -> Result<(), Error> {
             let dict = x_object.dict();
             if is_name(dict, "Subtype", b"Image") {
                 check_image(dict, limits)?;
-                if let Some(mask) = dict.get::<Stream<'_>>("SMask") {
-                    check_image(mask.dict(), limits)?;
+                for key in ["SMask", "Mask"] {
+                    if let Some(mask) = dict.get::<Stream<'_>>(key) {
+                        check_image(mask.dict(), limits)?;
+                    }
                 }
             } else if let Some(inner) = dict
                 .get::<Dict<'_>>("Resources")
@@ -210,9 +246,14 @@ fn check_images(page: &Page<'_>, limits: &Limits) -> Result<(), Error> {
     Ok(())
 }
 
+/// 略した名前 (`/W` など) を先に見るのは、hayro の読み方に合わせるため。
 fn check_image(dict: &Dict<'_>, limits: &Limits) -> Result<(), Error> {
-    let side = |key| dict.get::<u32>(key).unwrap_or(0);
-    let (width, height) = (side("Width"), side("Height"));
+    let side = |short, long| {
+        dict.get::<u32>(short)
+            .or_else(|| dict.get::<u32>(long))
+            .unwrap_or(0)
+    };
+    let (width, height) = (side("W", "Width"), side("H", "Height"));
     let bytes = (u64::from(width) * u64::from(height)).saturating_mul(components(dict));
     if width.max(height) > limits.max_dimension || bytes > limits.max_alloc {
         return Err(too_large());
@@ -222,13 +263,19 @@ fn check_image(dict: &Dict<'_>, limits: &Limits) -> Result<(), Error> {
 
 /// 1 画素の色の数。分からない形式は 3 とみなす。
 fn components(dict: &Dict<'_>) -> u64 {
-    if dict.get::<bool>("ImageMask") == Some(true) {
+    let mask = dict
+        .get::<bool>("IM")
+        .or_else(|| dict.get::<bool>("ImageMask"));
+    if mask == Some(true) {
         return 1;
     }
-    match dict.get::<Object<'_>>("ColorSpace") {
+    let color_space = dict
+        .get::<Object<'_>>("CS")
+        .or_else(|| dict.get::<Object<'_>>("ColorSpace"));
+    match color_space {
         Some(Object::Name(name)) => match name.as_ref() {
-            b"DeviceGray" => 1,
-            b"DeviceCMYK" => 4,
+            b"DeviceGray" | b"G" => 1,
+            b"DeviceCMYK" | b"CMYK" => 4,
             _ => 3,
         },
         Some(Object::Array(array)) => icc_components(&array).unwrap_or(3),
@@ -307,7 +354,7 @@ impl Placement {
 fn draw(page: &Page<'_>, placement: &Placement, fonts: &PdfFonts) -> Result<RgbImage, Error> {
     // 描けなかった部分があれば、欠けた画像を返さずにエラーにする (最初の理由を残す)
     let problem = Arc::new(OnceLock::<String>::new());
-    let (font_problem, image_problem) = (problem.clone(), problem.clone());
+    let (font_problem, warned_problem) = (problem.clone(), problem.clone());
     let fonts = fonts.clone();
     let settings = InterpreterSettings {
         font_resolver: Arc::new(move |query| match query {
@@ -325,9 +372,14 @@ fn draw(page: &Page<'_>, placement: &Placement, fonts: &PdfFonts) -> Result<RgbI
             FontQuery::Fallback(font) => Some(font.pick_standard_font().get_font_data()),
         }),
         warning_sink: Arc::new(move |warning| {
-            if matches!(warning, InterpreterWarning::ImageDecodeFailure) {
-                let _ = image_problem.set("1 ページ目の画像を展開できません".to_string());
-            }
+            let reason = match warning {
+                InterpreterWarning::ImageDecodeFailure => "1 ページ目の画像を展開できません",
+                InterpreterWarning::UnsupportedFont => {
+                    "使えないフォントがあります (PDF の中のフォントか、代わりのフォント)"
+                }
+                _ => return,
+            };
+            let _ = warned_problem.set(reason.to_string());
         }),
         ..Default::default()
     };
