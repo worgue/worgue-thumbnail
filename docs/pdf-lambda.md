@@ -27,7 +27,6 @@ aws-config = "1"
 aws-sdk-lambda = "1"
 aws-sdk-s3 = "1"
 axum = "0.8"
-serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "time"] }
 tracing = "0.1"
@@ -76,12 +75,6 @@ impl App {
     }
 }
 
-#[derive(serde::Serialize)]
-struct Request<'a> {
-    source_key: &'a str,
-    preset: &'a str,
-}
-
 /// axum のハンドラから呼ぶ。`source_key` は、認証と閲覧の権限の確認を済ませてから、
 /// アプリ側で決めて渡す。
 pub async fn thumbnail(app: &App, source_key: &str) -> Response {
@@ -114,10 +107,7 @@ async fn load(app: &App, source_key: &str) -> Result<Vec<u8>, Error> {
         return Ok(bytes);
     }
 
-    let payload = serde_json::to_vec(&Request {
-        source_key,
-        preset: PRESET,
-    })?;
+    let payload = serde_json::json!({ "source_key": source_key }).to_string();
     let output = app
         .lambda
         .invoke()
@@ -154,7 +144,7 @@ async fn read(app: &App, key: &str) -> Result<Option<Vec<u8>>, Error> {
 |---|---|
 | 呼び出しが `Err` | 権限・関数名の誤り、同時実行数の上限、通信の失敗 |
 | 呼び出しは `Ok` で、`function_error()` が `Some` | 関数が返したエラー (壊れた PDF など)、メモリ超過、関数の時間切れ |
-| 画面側の時間切れ | 作成に時間が掛かっている (関数の時間切れより先に来ることがある) |
+| 画面側の時間切れ | 作成に時間が掛かっている (関数の時間切れより先に来ることがある)、S3 の読み取りや Lambda の呼び出しが遅い |
 | 保存先を読めない | S3 の権限、通信の失敗 |
 | 関数は成功したが、保存先に無い | 両側の設定の食い違い (下の「両側で揃えるもの」) |
 
@@ -178,10 +168,11 @@ use aws_config::BehaviorVersion;
 use lambda_runtime::{run, service_fn, Error, LambdaEvent};
 use worgue_thumbnail::{Limits, PdfFonts, S3Store, Spec, Thumbnailer};
 
+const PRESET: &str = "list";
+
 #[derive(serde::Deserialize)]
 struct Request {
     source_key: String,
-    preset: String,
 }
 
 #[tokio::main]
@@ -199,7 +190,7 @@ async fn main() -> Result<(), Error> {
         .serif("/usr/share/fonts/opentype/ipaexfont-mincho/ipaexm.ttf", 0);
     // バケット・prefix・段は、画面側と同じにする
     let thumbs = Thumbnailer::new(store, "private/thumbs")
-        .preset("list", Spec::inside(640, 640))
+        .preset(PRESET, Spec::inside(640, 640))
         .pdf_fonts(fonts)
         .max_source_bytes(60 * 1024 * 1024)
         .limits(Limits {
@@ -209,9 +200,10 @@ async fn main() -> Result<(), Error> {
 
     let thumbs = &thumbs;
     run(service_fn(move |event: LambdaEvent<Request>| async move {
-        let Request { source_key, preset } = event.payload;
         // 作って保存するだけで、画像は応答に入れない (同期の応答には 6 MB の上限がある)
-        thumbs.get_or_create(&source_key, &preset).await?;
+        thumbs
+            .get_or_create(&event.payload.source_key, PRESET)
+            .await?;
         Ok::<(), Error>(())
     }))
     .await
@@ -226,6 +218,8 @@ async fn main() -> Result<(), Error> {
   (API Gateway など) の時間切れより短くして、fallback を返す余裕を残す
 - **サムネイル用 Lambda にも時間切れを設定する**。画面側が待つのをやめても、関数は動き続ける
   (間に合わなかった分も、できあがれば保存され、次の表示で使われる)
+- **元の PDF を差し替えるときは、新しい key で置く**。同じ key のまま差し替えて `purge` しても、
+  動き続けていた関数が、その後に前の PDF のサムネイルを保存することがある
 - **fallback を長くキャッシュさせない**。例では 60 秒。長くすると、作れるようになった後も
   fallback が表示され続ける
 - **失敗を記録する**。例は `tracing::warn!` で出すので、画面側で `tracing` の subscriber を設定しておく
