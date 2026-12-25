@@ -2,9 +2,11 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use sha2::{Digest, Sha256};
 
-use crate::render::{render, Limits};
+#[cfg(feature = "pdf")]
+use crate::pdf::{is_pdf, render_pdf, PdfFonts};
+use crate::render::{render, too_large, Limits};
 use crate::spec::hex;
-use crate::{Error, Region, Spec, Store};
+use crate::{Error, Limited, Region, Spec, Store};
 
 const CONTENT_TYPE: &str = "image/jpeg";
 
@@ -63,6 +65,9 @@ pub struct Thumbnailer<S> {
     prefix: String,
     presets: BTreeMap<String, Spec>,
     limits: Limits,
+    max_source_bytes: Option<u64>,
+    #[cfg(feature = "pdf")]
+    pdf_fonts: PdfFonts,
 }
 
 impl<S: Store> Thumbnailer<S> {
@@ -73,6 +78,9 @@ impl<S: Store> Thumbnailer<S> {
             prefix: prefix.trim_matches('/').to_string(),
             presets: BTreeMap::new(),
             limits: Limits::default(),
+            max_source_bytes: None,
+            #[cfg(feature = "pdf")]
+            pdf_fonts: PdfFonts::default(),
         }
     }
 
@@ -91,6 +99,22 @@ impl<S: Store> Thumbnailer<S> {
 
     pub fn limits(mut self, limits: Limits) -> Self {
         self.limits = limits;
+        self
+    }
+
+    /// 元画像の大きさの上限 (バイト)。超えるものは、全部を読む前に [`Error::Image`] で断る。
+    /// 設定しなければ、大きさでは断らない。
+    ///
+    /// 保存先には [`Store::get_limited`] の実装が要る (`S3Store` と `MemoryStore` にはある)。
+    pub fn max_source_bytes(mut self, max: u64) -> Self {
+        self.max_source_bytes = Some(max);
+        self
+    }
+
+    /// 日本語などのフォントが埋め込まれていない PDF に使う、代わりのフォント。
+    #[cfg(feature = "pdf")]
+    pub fn pdf_fonts(mut self, fonts: PdfFonts) -> Self {
+        self.pdf_fonts = fonts;
         self
     }
 
@@ -157,24 +181,43 @@ impl<S: Store> Thumbnailer<S> {
         if let Some(bytes) = self.store.get(&key).await.map_err(Error::Store)? {
             return Ok(Thumbnail::new(key, bytes, false));
         }
-        let source = self
-            .store
-            .get(source_key)
-            .await
-            .map_err(Error::Store)?
-            .ok_or_else(|| Error::SourceNotFound(source_key.to_string()))?;
+        let source = self.source(source_key).await?;
         let limits = self.limits;
+        #[cfg(feature = "pdf")]
+        let fonts = self.pdf_fonts.clone();
         // 加工は CPU を使い切るので、非同期のスレッドを止めないよう別のスレッドで行う。
         // 終わるまで待つ (投げっぱなしにしない)
-        let bytes =
-            tokio::task::spawn_blocking(move || render(&source, &spec, region.as_ref(), &limits))
-                .await??;
+        let bytes = tokio::task::spawn_blocking(move || {
+            #[cfg(feature = "pdf")]
+            if is_pdf(&source) {
+                return render_pdf(source, &spec, region.as_ref(), &limits, &fonts);
+            }
+            render(&source, &spec, region.as_ref(), &limits)
+        })
+        .await??;
         // 同時に同じものを作っても、同じ key に同じ内容を書くだけ
         self.store
             .put(&key, bytes.clone(), CONTENT_TYPE)
             .await
             .map_err(Error::Store)?;
         Ok(Thumbnail::new(key, bytes, true))
+    }
+
+    async fn source(&self, key: &str) -> Result<Vec<u8>, Error> {
+        let found = match self.max_source_bytes {
+            None => self.store.get(key).await.map_err(Error::Store)?,
+            Some(max) => match self
+                .store
+                .get_limited(key, max)
+                .await
+                .map_err(Error::Store)?
+            {
+                Limited::Found(bytes) => Some(bytes),
+                Limited::NotFound => None,
+                Limited::TooLarge => return Err(too_large()),
+            },
+        };
+        found.ok_or_else(|| Error::SourceNotFound(key.to_string()))
     }
 
     /// 元画像 1 つのサムネイルを全部消す。元画像を差し替え・削除するときに呼ぶ。

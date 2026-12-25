@@ -6,6 +6,14 @@
 
 ## [Unreleased]
 
+### Added
+
+- feature `pdf`: PDF の 1 ページ目からサムネイルを作る (`render_pdf`、`Thumbnailer` は中身で見分ける)。
+  フォントの埋め込みが無い日本語の PDF には `PdfFonts` を `Thumbnailer::pdf_fonts` で渡す。
+  Rust 1.92 以上が要る
+- 元画像を全部読む前に大きさで断る `Thumbnailer::max_source_bytes` と、そのための
+  `Store::get_limited` (既定の実装はエラーを返す。上限を設定したときだけ呼ばれる)
+
 ### Changed
 
 - 開発環境: `just install` と `rust-toolchain.toml` を追加 (crate の動作は変わらない)

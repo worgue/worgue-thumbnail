@@ -17,6 +17,8 @@ axum = ["dep:axum"]
 # 入力の形式 (JPEG は常に読める。出力は JPEG だけ)
 png = ["image/png"]
 webp = ["image/webp"]
+# PDF の 1 ページ目 (純粋な Rust の描画。Rust 1.92 以上が要る)
+pdf = ["dep:hayro"]
 
 [dependencies]
 image = { version = "0.25.10", default-features = false, features = ["jpeg"] }
@@ -25,6 +27,7 @@ thiserror = "2"
 tokio = { version = "1", features = ["rt"] }
 aws-sdk-s3 = { version = "1", optional = true, default-features = false, features = ["sigv4a", "http-1x", "rt-tokio", "default-https-client"] }
 axum = { version = "0.8", default-features = false, optional = true }
+hayro = { version = "0.10", optional = true }
 
 [dev-dependencies]
 tokio = { version = "1", features = ["rt", "macros"] }

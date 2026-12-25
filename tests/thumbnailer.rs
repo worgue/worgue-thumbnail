@@ -1,7 +1,9 @@
 use std::io::Cursor;
 
 use image::{DynamicImage, ImageFormat, Rgb, RgbImage};
-use worgue_thumbnail::{render, Error, Limits, MemoryStore, Region, Spec, Thumbnailer};
+use worgue_thumbnail::{
+    render, Error, Limited, Limits, MemoryStore, Region, Spec, Store, StoreError, Thumbnailer,
+};
 
 /// 左半分が赤、右半分が青の JPEG。
 fn jpeg(width: u32, height: u32) -> Vec<u8> {
@@ -362,4 +364,95 @@ async fn cleanup_は元の無いものと設定の古いものを消す() {
     assert_eq!(report.kept, 2);
 }
 
-use worgue_thumbnail::Store;
+/// `get_limited` を実装していない保存先。
+#[derive(Default)]
+struct PlainStore(MemoryStore);
+
+impl Store for PlainStore {
+    async fn get(&self, key: &str) -> Result<Option<Vec<u8>>, StoreError> {
+        self.0.get(key).await
+    }
+    async fn put(&self, key: &str, bytes: Vec<u8>, content_type: &str) -> Result<(), StoreError> {
+        self.0.put(key, bytes, content_type).await
+    }
+    async fn exists(&self, key: &str) -> Result<bool, StoreError> {
+        self.0.exists(key).await
+    }
+    async fn list(&self, prefix: &str) -> Result<Vec<String>, StoreError> {
+        self.0.list(prefix).await
+    }
+    async fn delete(&self, key: &str) -> Result<(), StoreError> {
+        self.0.delete(key).await
+    }
+}
+
+/// 元画像を、上限なしの `get` で読むと落ちる保存先。
+struct LimitedOnly(MemoryStore);
+
+impl Store for LimitedOnly {
+    async fn get(&self, key: &str) -> Result<Option<Vec<u8>>, StoreError> {
+        assert!(
+            key.starts_with("thumbs/"),
+            "元画像を上限なしで読んだ: {key}"
+        );
+        self.0.get(key).await
+    }
+    async fn put(&self, key: &str, bytes: Vec<u8>, content_type: &str) -> Result<(), StoreError> {
+        self.0.put(key, bytes, content_type).await
+    }
+    async fn exists(&self, key: &str) -> Result<bool, StoreError> {
+        self.0.exists(key).await
+    }
+    async fn list(&self, prefix: &str) -> Result<Vec<String>, StoreError> {
+        self.0.list(prefix).await
+    }
+    async fn delete(&self, key: &str) -> Result<(), StoreError> {
+        self.0.delete(key).await
+    }
+    async fn get_limited(&self, key: &str, max_bytes: u64) -> Result<Limited, StoreError> {
+        self.0.get_limited(key, max_bytes).await
+    }
+}
+
+#[tokio::test]
+async fn 元画像の大きさの上限で断る() {
+    let source = jpeg(300, 200);
+    let size = source.len() as u64;
+    let thumbs = |max| {
+        let store = MemoryStore::default();
+        store.insert("a.jpg", source.clone());
+        Thumbnailer::new(LimitedOnly(store), "thumbs")
+            .preset("list", Spec::inside(64, 64))
+            .max_source_bytes(max)
+    };
+    let ok = thumbs(size);
+    assert!(ok.get_or_create("a.jpg", "list").await.unwrap().created);
+    assert!(!ok.get_or_create("a.jpg", "list").await.unwrap().created);
+    let missing = ok.get_or_create("none.jpg", "list").await;
+    assert!(matches!(missing, Err(Error::SourceNotFound(_))));
+
+    let small = thumbs(size - 1);
+    let result = small.get_or_create("a.jpg", "list").await;
+    assert!(matches!(
+        result,
+        Err(Error::Image(image::ImageError::Limits(_)))
+    ));
+    assert_eq!(small.store().0.keys(), ["a.jpg"], "何も保存しない");
+}
+
+#[tokio::test]
+async fn 上限つきの取得が無い保存先() {
+    let thumbs = || {
+        let store = PlainStore::default();
+        store.0.insert("a.jpg", jpeg(300, 200));
+        Thumbnailer::new(store, "thumbs").preset("list", Spec::inside(64, 64))
+    };
+    // 上限を設定しなければ、今までどおり
+    assert!(thumbs().get_or_create("a.jpg", "list").await.is_ok());
+    // 設定したら、読まずにエラーにする
+    let result = thumbs()
+        .max_source_bytes(u64::MAX)
+        .get_or_create("a.jpg", "list")
+        .await;
+    assert!(matches!(result, Err(Error::Store(_))));
+}

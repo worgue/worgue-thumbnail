@@ -7,6 +7,7 @@ S3 などに置いた画像から、サムネイルを作って保存・配信�
 - 作るのは最初に取り出したとき。2 回目からは保存済みを返す
 - 記録の表は持たない。保存先の key の規則だけで管理する
 - 出力は JPEG。EXIF の回転を補正し、元の画像より大きくはしない
+- feature `pdf` を付けると、PDF の 1 ページ目からも作る ([PDF](#pdf))
 
 ## 使い方
 
@@ -55,6 +56,9 @@ let response = worgue_thumbnail::http::response(thumbnail, &headers, "private, m
 - **`prefix` は元画像の置き場所と重ねない**
 - S3 の権限に `s3:ListBucket` が要る。無いと、保存済みが無いときに S3 が 404 ではなく 403 を返す
 - 加工は `spawn_blocking` で行い、終わるまで待つ (Lambda で投げっぱなしにしない)
+- **大きな元画像が来うるなら `max_source_bytes` を設定する**。超えるものは、全部を読む前に
+  `Error::Image` で断る (設定しなければ断らない)。自作の `Store` で使うときは
+  `Store::get_limited` の実装が要る (無いと `Error::Store` になる)
 
 ## feature
 
@@ -63,6 +67,67 @@ let response = worgue_thumbnail::http::response(thumbnail, &headers, "private, m
 | `s3` | `S3Store` (`aws-sdk-s3`) |
 | `axum` | `http::response` (ETag / 304 / Cache-Control) |
 | `png` / `webp` | 入力の形式を足す (JPEG は常に読める) |
+| `pdf` | PDF の 1 ページ目から作る (Rust 1.92 以上) |
+
+## PDF
+
+feature `pdf` を付けると、PDF の 1 ページ目からサムネイルを作る。描画は純粋な Rust の
+[hayro](https://github.com/LaurenzV/hayro) で行い、外部のライブラリは要らない。
+呼び方は画像と同じで、PDF かどうかは中身で見分ける。
+
+フォントが埋め込まれていない日本語の PDF のために、日本語のフォントを入れてパスを渡す。
+渡さないと、そうした PDF はエラーになる (文字の消えたサムネイルを保存しないため)。
+`debian:bookworm-slim` なら、IPAex フォントの package を使える。
+
+```dockerfile
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends fonts-ipaexfont-gothic fonts-ipaexfont-mincho \
+    && rm -rf /var/lib/apt/lists/*
+```
+
+```rust
+use worgue_thumbnail::{Limits, PdfFonts, S3Store, Spec, Thumbnailer};
+
+let fonts = PdfFonts::default()
+    .sans("/usr/share/fonts/opentype/ipaexfont-gothic/ipaexg.ttf", 0)
+    .serif("/usr/share/fonts/opentype/ipaexfont-mincho/ipaexm.ttf", 0);
+let thumbs = Thumbnailer::new(S3Store::new(client, bucket), "private/thumbs")
+    .preset("list", Spec::inside(640, 640))
+    .pdf_fonts(fonts)
+    .max_source_bytes(60 * 1024 * 1024)
+    .limits(Limits { max_alloc: 160 * 1024 * 1024, ..Limits::default() });
+```
+
+作れないもの (パスワード付き・壊れている・フォントが要る・大きすぎる) は、画像と同じ
+`Error::Image` になり、何も保存しない。理由はエラーの文に入る。
+
+### メモリの目安
+
+1 ページ目の画像を全画素展開するので、画像の大きさで決まる。開発環境 (aarch64) で、枠 640x640 の
+1 件を別プロセスで描いたときの最大メモリ (原本を含む)。Lambda では測っていない。
+
+| 1 ページ目 | 最大メモリ |
+|---|---|
+| 日本語の文字と図形 (フォントの埋め込みなし) | 25 MB |
+| 12 MP の画像 (4000x3000) | 40 MB (60 MB のファイルでは 97 MB) |
+| 48 MP の画像 (8000x6000) | 157 MB |
+| 108 MP の画像 (12000x9000)・57 MB のファイル | 370 MB |
+
+`Limits::max_alloc` は、1 ページ目の画像の「幅 x 高さ x 色の数」と比べる。既定 (512 MB) では
+108 MP も描くので、メモリが 512 MB の環境では、上の例のように 160 MiB くらいに下げる
+(48 MP の RGB は通り、108 MP は断る)。
+
+### 制約
+
+- 1 ページ目だけ。ページの寸法は px ではないので、画像と違い、枠まで拡大する
+- 渡したフォントに無い字は欠ける。フォントを変えても、保存済みは作り直されない (`purge` する)
+- 壊れていても、修復して 1 ページ目を描けるものは作る
+- 寸法の検査は、ページに登録された画像 (Form の中を含む) が対象。使われない画像でも断り、
+  本文に直接書かれた画像や、パターンの中の画像は見ない
+- **メモリや時間を使い切るように作られた PDF は止められない** (数 KB のファイルでもありうる)。
+  プロセスごと落ちるので、信頼できない PDF を受けるなら、サムネイルの作成を画面の応答とは別の
+  プロセスや Lambda に分ける
+- 描画の途中の panic は `Error::Image` にするが、`panic = "abort"` のビルドではプロセスごと落ちる
 
 ## 開発
 

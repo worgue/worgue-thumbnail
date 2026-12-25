@@ -23,6 +23,32 @@ pub trait Store: Send + Sync {
 
     /// 無い key を消してもエラーにしない。
     fn delete(&self, key: &str) -> impl Future<Output = Result<(), StoreError>> + Send;
+
+    /// 大きさが `max_bytes` 以下のときだけ中身を返す。超えるときは、全部を読む前に
+    /// [`Limited::TooLarge`] を返す。
+    ///
+    /// [`Thumbnailer::max_source_bytes`](crate::Thumbnailer::max_source_bytes) を設定したときだけ
+    /// 呼ばれる。既定の実装は、上限が効いていないまま読むことが無いように、何も読まずに
+    /// エラーを返す。自作の保存先で上限を使うときは実装する。
+    fn get_limited(
+        &self,
+        key: &str,
+        max_bytes: u64,
+    ) -> impl Future<Output = Result<Limited, StoreError>> + Send {
+        let _ = (key, max_bytes);
+        async {
+            Err("この保存先は、大きさの上限つきの取得 (get_limited) に対応していません".into())
+        }
+    }
+}
+
+/// [`Store::get_limited`] の結果。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Limited {
+    Found(Vec<u8>),
+    NotFound,
+    /// 上限を超えている (中身は全部を読んでいない)
+    TooLarge,
 }
 
 /// メモリ上の保存先 (テスト用)。
@@ -71,5 +97,13 @@ impl Store for MemoryStore {
     async fn delete(&self, key: &str) -> Result<(), StoreError> {
         self.lock().remove(key);
         Ok(())
+    }
+
+    async fn get_limited(&self, key: &str, max_bytes: u64) -> Result<Limited, StoreError> {
+        Ok(match self.lock().get(key) {
+            None => Limited::NotFound,
+            Some(bytes) if bytes.len() as u64 > max_bytes => Limited::TooLarge,
+            Some(bytes) => Limited::Found(bytes.clone()),
+        })
     }
 }

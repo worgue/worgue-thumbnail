@@ -1,7 +1,8 @@
+use aws_sdk_s3::operation::get_object::GetObjectOutput;
 use aws_sdk_s3::primitives::ByteStream;
 use aws_sdk_s3::Client;
 
-use crate::store::{Store, StoreError};
+use crate::store::{Limited, Store, StoreError};
 
 /// S3 のバケット 1 つを保存先にする。
 ///
@@ -20,10 +21,9 @@ impl S3Store {
             bucket: bucket.into(),
         }
     }
-}
 
-impl Store for S3Store {
-    async fn get(&self, key: &str) -> Result<Option<Vec<u8>>, StoreError> {
+    /// 応答の本文は、まだ読んでいない。無い key は `None`。
+    async fn open(&self, key: &str) -> Result<Option<GetObjectOutput>, StoreError> {
         let sent = self
             .client
             .get_object()
@@ -32,7 +32,7 @@ impl Store for S3Store {
             .send()
             .await;
         match sent {
-            Ok(out) => Ok(Some(out.body.collect().await?.into_bytes().to_vec())),
+            Ok(out) => Ok(Some(out)),
             Err(e) => {
                 let e = e.into_service_error();
                 if e.is_no_such_key() {
@@ -41,6 +41,43 @@ impl Store for S3Store {
                     Err(e.into())
                 }
             }
+        }
+    }
+}
+
+/// 本文を `max_bytes` まで読む。`content_length` が上限を超えていれば、本文を読まない。
+/// 長さの情報が無い・実際と違うときのために、読みながらも数える。
+async fn read_limited(
+    mut body: ByteStream,
+    content_length: Option<i64>,
+    max_bytes: u64,
+) -> Result<Limited, StoreError> {
+    let length = content_length.and_then(|n| u64::try_from(n).ok());
+    if length.is_some_and(|n| n > max_bytes) {
+        return Ok(Limited::TooLarge);
+    }
+    let mut bytes = Vec::with_capacity(length.and_then(|n| n.try_into().ok()).unwrap_or(0));
+    while let Some(chunk) = body.try_next().await? {
+        if (bytes.len() + chunk.len()) as u64 > max_bytes {
+            return Ok(Limited::TooLarge);
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    Ok(Limited::Found(bytes))
+}
+
+impl Store for S3Store {
+    async fn get(&self, key: &str) -> Result<Option<Vec<u8>>, StoreError> {
+        match self.open(key).await? {
+            Some(out) => Ok(Some(out.body.collect().await?.into_bytes().to_vec())),
+            None => Ok(None),
+        }
+    }
+
+    async fn get_limited(&self, key: &str, max_bytes: u64) -> Result<Limited, StoreError> {
+        match self.open(key).await? {
+            Some(out) => read_limited(out.body, out.content_length, max_bytes).await,
+            None => Ok(Limited::NotFound),
         }
     }
 
@@ -105,5 +142,28 @@ impl Store for S3Store {
             .send()
             .await?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    async fn read(content_length: Option<i64>, max_bytes: u64) -> Limited {
+        read_limited(ByteStream::from(vec![7; 100]), content_length, max_bytes)
+            .await
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn 上限つきで本文を読む() {
+        let found = Limited::Found(vec![7; 100]);
+        // 長さの情報が、ある・無い・実際より小さい
+        for length in [Some(100), None, Some(10), Some(-1)] {
+            assert_eq!(read(length, 100).await, found, "{length:?}");
+            assert_eq!(read(length, 99).await, Limited::TooLarge, "{length:?}");
+        }
+        // 長さの情報だけで断る (本文は上限より小さい)
+        assert_eq!(read(Some(1000), 500).await, Limited::TooLarge);
     }
 }

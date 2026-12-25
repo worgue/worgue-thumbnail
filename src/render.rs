@@ -1,6 +1,7 @@
 use std::io::Cursor;
 
 use image::codecs::jpeg::JpegEncoder;
+use image::error::{ImageError, LimitError, LimitErrorKind};
 use image::imageops::FilterType;
 use image::{DynamicImage, ImageDecoder, ImageReader, Rgb, RgbImage};
 
@@ -24,6 +25,11 @@ impl Default for Limits {
     }
 }
 
+/// 上限を超えた元画像のエラー (`image` crate が寸法で断るときと同じ種類)。
+pub(crate) fn too_large() -> Error {
+    ImageError::Limits(LimitError::from_kind(LimitErrorKind::InsufficientMemory)).into()
+}
+
 /// 元画像のバイト列からサムネイル (JPEG) を作る。
 ///
 /// EXIF の回転を補正してから、`region` があれば切り抜き、`spec` の枠に合わせて縮小する。
@@ -36,7 +42,7 @@ pub fn render(
 ) -> Result<Vec<u8>, Error> {
     let mut reader = ImageReader::new(Cursor::new(source))
         .with_guessed_format()
-        .map_err(image::ImageError::IoError)?;
+        .map_err(ImageError::IoError)?;
     let mut image_limits = image::Limits::default();
     image_limits.max_image_width = Some(limits.max_dimension);
     image_limits.max_image_height = Some(limits.max_dimension);
@@ -51,27 +57,40 @@ pub fn render(
     if let Some(region) = region {
         image = crop_region(&image, region)?;
     }
-    let image = fit(image, spec);
+    encode(fit(image, spec), spec)
+}
 
+pub(crate) fn encode(image: DynamicImage, spec: &Spec) -> Result<Vec<u8>, Error> {
     let mut out = Vec::new();
     let encoder = JpegEncoder::new_with_quality(&mut out, spec.quality.clamp(1, 100));
     flatten(image).write_with_encoder(encoder)?;
     Ok(out)
 }
 
-fn crop_region(image: &DynamicImage, region: &Region) -> Result<DynamicImage, Error> {
-    let (w, h) = (f64::from(image.width()), f64::from(image.height()));
+/// 枠の左・上・右・下を、画像の幅・高さに対する比率で返す。
+///
+/// 枠が画像からはみ出した分は切り詰める (画像の端に掛かる枠をそのまま渡せるようにする)。
+/// 残りの大きさが 0 かどうかは、呼ぶ側が見る。
+pub(crate) fn region_edges(region: &Region) -> Result<[f64; 4], Error> {
     let valid = [region.left, region.top, region.width, region.height]
         .iter()
         .all(|v| v.is_finite());
     if !valid || region.width <= 0.0 || region.height <= 0.0 {
         return Err(Error::InvalidRegion);
     }
-    // 枠が画像からはみ出した分は切り詰める (画像の端に掛かる枠をそのまま渡せるようにする)
-    let left = (region.left.max(0.0) * w).floor();
-    let top = (region.top.max(0.0) * h).floor();
-    let right = ((region.left + region.width).min(1.0) * w).ceil();
-    let bottom = ((region.top + region.height).min(1.0) * h).ceil();
+    Ok([
+        region.left.max(0.0),
+        region.top.max(0.0),
+        (region.left + region.width).min(1.0),
+        (region.top + region.height).min(1.0),
+    ])
+}
+
+fn crop_region(image: &DynamicImage, region: &Region) -> Result<DynamicImage, Error> {
+    let (w, h) = (f64::from(image.width()), f64::from(image.height()));
+    let [left, top, right, bottom] = region_edges(region)?;
+    let (left, top) = ((left * w).floor(), (top * h).floor());
+    let (right, bottom) = ((right * w).ceil(), (bottom * h).ceil());
     if right <= left || bottom <= top {
         return Err(Error::InvalidRegion);
     }

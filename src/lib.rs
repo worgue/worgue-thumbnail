@@ -5,6 +5,7 @@
 //! - 作るのは **最初に取り出したとき** (sorl と同じ遅延生成)。2 回目からは保存済みを返す
 //! - 記録の表は持たない。保存先の key の規則だけで管理する
 //!   (`<prefix>/<元の key>/<段>-<設定のハッシュ>.jpg`)
+//! - feature `pdf` を付けると、PDF の 1 ページ目からも作る
 //! - 元画像を差し替え・削除するときは [`Thumbnailer::purge`] を呼ぶ
 //!
 //! ```no_run
@@ -20,6 +21,8 @@
 mod error;
 #[cfg(feature = "axum")]
 pub mod http;
+#[cfg(feature = "pdf")]
+mod pdf;
 mod render;
 #[cfg(feature = "s3")]
 mod s3;
@@ -28,9 +31,11 @@ mod store;
 mod thumbnailer;
 
 pub use error::Error;
+#[cfg(feature = "pdf")]
+pub use pdf::{render_pdf, PdfFonts};
 pub use render::{render, Limits};
 #[cfg(feature = "s3")]
 pub use s3::S3Store;
 pub use spec::{Fit, Region, Spec};
-pub use store::{MemoryStore, Store, StoreError};
+pub use store::{Limited, MemoryStore, Store, StoreError};
 pub use thumbnailer::{CleanupReport, Thumbnail, Thumbnailer, WarmReport};
