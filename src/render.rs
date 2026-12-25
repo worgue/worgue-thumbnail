@@ -12,7 +12,10 @@ use crate::{Error, Fit, Region, Spec};
 pub struct Limits {
     /// 幅・高さの上限 (px)
     pub max_dimension: u32,
-    /// デコードに使うメモリの上限 (バイト)
+    /// 展開した後の画素の大きさ (幅 x 高さ x 1 画素のバイト数) の上限 (バイト)。
+    ///
+    /// 処理全体の最大メモリではない (展開の途中や、回転・縮小の作業領域は含まない)。
+    /// PNG では付属の情報の読み込みにも効くので、画素が上限以内でも断ることがある。
     pub max_alloc: u64,
 }
 
@@ -50,6 +53,10 @@ pub fn render(
     reader.limits(image_limits);
 
     let mut decoder = reader.into_decoder()?;
+    // `from_decoder` は `max_alloc` を見ずに画素の領域を確保するので、その前に比べる
+    if decoder.total_bytes() > limits.max_alloc {
+        return Err(too_large());
+    }
     let orientation = decoder.orientation()?;
     let mut image = DynamicImage::from_decoder(decoder)?;
     image.apply_orientation(orientation);

@@ -1,5 +1,6 @@
 use std::io::Cursor;
 
+use image::error::{ImageError, LimitErrorKind};
 use image::{DynamicImage, ImageFormat, Rgb, RgbImage};
 use worgue_thumbnail::{
     render, Error, Limited, Limits, MemoryStore, Region, Spec, Store, StoreError, Thumbnailer,
@@ -164,6 +165,55 @@ fn 大きすぎる画像と壊れた画像は読まない() {
         &Limits::default(),
     );
     assert!(matches!(err, Err(Error::Image(_))));
+}
+
+/// 展開すると `bytes` バイトになる画像が、`max_alloc` ちょうどなら作れて、1 バイト足りなければ断られる。
+fn check_max_alloc(image: DynamicImage, format: ImageFormat, bytes: u64) {
+    let mut source = Cursor::new(Vec::new());
+    image.write_to(&mut source, format).unwrap();
+    let source = source.into_inner();
+    let render_with = |limits: &Limits| render(&source, &Spec::inside(20, 20), None, limits);
+    let limits = |max_alloc| Limits {
+        max_alloc,
+        ..Limits::default()
+    };
+
+    let expected = render_with(&Limits::default()).unwrap();
+    assert_eq!(render_with(&limits(bytes)).unwrap(), expected);
+    match render_with(&limits(bytes - 1)) {
+        Err(Error::Image(ImageError::Limits(e))) => {
+            assert_eq!(e.kind(), LimitErrorKind::InsufficientMemory);
+        }
+        other => panic!("上限のエラーにならない: {:?}", other.map(|b| b.len())),
+    }
+}
+
+#[test]
+fn 展開後の大きさの上限_jpeg() {
+    let image = DynamicImage::new_rgb8(40, 30);
+    check_max_alloc(image, ImageFormat::Jpeg, 40 * 30 * 3);
+    let image = DynamicImage::new_luma8(40, 30);
+    check_max_alloc(image, ImageFormat::Jpeg, 40 * 30);
+}
+
+#[cfg(feature = "png")]
+#[test]
+fn 展開後の大きさの上限_png() {
+    let image = DynamicImage::new_rgb8(40, 30);
+    check_max_alloc(image, ImageFormat::Png, 40 * 30 * 3);
+    let image = DynamicImage::new_rgba8(40, 30);
+    check_max_alloc(image, ImageFormat::Png, 40 * 30 * 4);
+    let image = DynamicImage::new_rgb16(40, 30);
+    check_max_alloc(image, ImageFormat::Png, 40 * 30 * 3 * 2);
+}
+
+#[cfg(feature = "webp")]
+#[test]
+fn 展開後の大きさの上限_webp() {
+    let image = DynamicImage::new_rgb8(40, 30);
+    check_max_alloc(image, ImageFormat::WebP, 40 * 30 * 3);
+    let image = DynamicImage::new_rgba8(40, 30);
+    check_max_alloc(image, ImageFormat::WebP, 40 * 30 * 4);
 }
 
 #[test]

@@ -59,6 +59,11 @@ let response = worgue_thumbnail::http::response(thumbnail, &headers, "private, m
 - **大きな元画像が来うるなら `max_source_bytes` を設定する**。超えるものは、全部を読む前に
   `Error::Image` で断る (設定しなければ断らない)。自作の `Store` で使うときは
   `Store::get_limited` の実装が要る (無いと `Error::Store` になる)
+- **`Limits::max_alloc` は、環境のメモリより十分に小さくする**。展開した後の画素の大きさ
+  (幅 x 高さ x 1 画素のバイト数) の上限 (既定 512 MiB) で、JPEG・PNG・WebP と、PDF の 1 ページ目の
+  画像に効く。超えるものは、展開する前に `Error::Image` で断る。元のファイル、展開の途中の作業領域
+  (プログレッシブ JPEG・WebP)、回転・縮小の作業領域は含まない。PNG は付属の情報が大きいと、
+  画素が上限以内でも断ることがある
 
 ## feature
 
@@ -115,7 +120,7 @@ let thumbs = Thumbnailer::new(S3Store::new(client, bucket), "private/thumbs")
 
 プログレッシブ JPEG は、展開の途中で 2〜3 倍を使う (24 MP で最大 226 MB、48 MP で最大 449 MB)。
 
-`Limits::max_alloc` は、1 ページ目の画像の「幅 x 高さ x 色の数」と比べる (JPEG の方式は見ない)。
+PDF では、`Limits::max_alloc` を 1 ページ目の画像の「幅 x 高さ x 色の数」と比べる (JPEG の方式は見ない)。
 既定 (512 MB) では 108 MP も描くので、メモリが 512 MB の環境では下げる。上の例の 80 MiB なら
 24 MP の RGB まで通る。プログレッシブ JPEG が来ないと分かっていれば、160 MiB (48 MP まで) にできる。
 

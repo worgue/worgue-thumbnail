@@ -22,6 +22,12 @@
 - CI: Dependabot の PR の自動 merge に使う GitHub App の ID を設定 (crate の動作は変わらない)
 - 開発環境: forge の kit に `codex` を追加し、`target` の overlay を外す (crate の動作は変わらない)
 
+### Fixed
+
+- `Limits::max_alloc` が、画像 (JPEG・PNG・WebP) の展開で効いていなかったのを直した。展開した後の
+  画素の大きさが上限を超える画像は、展開する前に `Error::Image` で断る。既定 (512 MiB) を超える画像
+  (例: 12000x12000 の RGBA) は、これまで作れていたものもエラーになる
+
 ## [0.1.0](https://github.com/worgue/worgue-thumbnail/releases/tag/0.1.0) - 2026-12-25
 
 ### Added
